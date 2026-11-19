@@ -26,6 +26,7 @@ $(MYSQL_VERSIONS): build-mysql-plugin
 	$(MAKE) -C medium-text run
 	$(MAKE) -C column-set-default run
 	$(MAKE) -C column-unset-default run
+	$(MAKE) -C column-on-update run
 	$(MAKE) -C create-table run
 	$(MAKE) -C foreign-key-create run
 	$(MAKE) -C foreign-key-action run

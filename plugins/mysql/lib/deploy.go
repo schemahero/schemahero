@@ -280,6 +280,8 @@ func buildColumnStatements(table *tableMetadata, tableName string, mysqlTableSch
 			existingColumn.Attributes.AutoIncrement = &falseValue
 		}
 
+		existingColumn.Attributes.OnUpdate = onUpdateFromExtra(col.extra)
+
 		if col.defaultValue.Valid {
 			existingColumn.ColumnDefault = &col.defaultValue.String
 		}
