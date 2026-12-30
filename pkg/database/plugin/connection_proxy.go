@@ -5,6 +5,7 @@ import (
 
 	schemasv1alpha4 "github.com/schemahero/schemahero/pkg/apis/schemas/v1alpha4"
 	"github.com/schemahero/schemahero/pkg/database/types"
+	"github.com/schemahero/schemahero/pkg/plantiming"
 )
 
 // ConnectionProxy implements the SchemaHeroDatabaseConnection interface
@@ -15,6 +16,7 @@ type ConnectionProxy struct {
 	client *rpc.Client
 	// connectionID uniquely identifies this connection on the server side
 	connectionID string
+	timings      *plantiming.Recorder
 }
 
 // NewConnectionProxy creates a new connection proxy with the given RPC client and connection ID.
@@ -35,6 +37,9 @@ func (c *ConnectionProxy) Close() error {
 		return err
 	}
 
+	if c.timings != nil {
+		c.timings.Merge(reply.Timings)
+	}
 	if reply.Error != "" {
 		return &BasicError{Message: reply.Error}
 	}
@@ -401,7 +406,8 @@ type ConnectionCloseArgs struct {
 
 // ConnectionCloseReply represents the response for the ConnectionClose RPC call.
 type ConnectionCloseReply struct {
-	Error string
+	Error   string
+	Timings map[string]plantiming.Metric
 }
 
 // ConnectionDatabaseNameArgs represents the arguments for the ConnectionDatabaseName RPC call.

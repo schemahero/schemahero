@@ -1,12 +1,15 @@
-FROM golang:1.26 AS build
+# Cross-compile on the runner instead of running the Go compiler under QEMU.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS build
 WORKDIR /code
 COPY . .
 
 FROM build AS build-manager
-RUN make build-manager
+ARG TARGETARCH
+RUN GOARCH=$TARGETARCH make build-manager
 
 FROM build AS build-schemahero
-RUN make build-schemahero
+ARG TARGETARCH
+RUN GOARCH=$TARGETARCH make build-schemahero
 
 FROM ubuntu:latest AS base
 RUN apt-get update -y && apt-get install -y ca-certificates

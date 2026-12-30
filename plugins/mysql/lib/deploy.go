@@ -2,7 +2,6 @@ package mysql
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"strings"
 
@@ -28,16 +27,16 @@ func PlanMysqlTableSeedDataOnly(uri string, tableName string, seedData *schemasv
 		return nil, errors.Wrap(err, "failed to connect to mysql")
 	}
 	defer m.Close()
+	return m.planTableSeedDataOnly(tableName, seedData)
+}
 
-	// Check if the table exists
-	query := `select count(1) from information_schema.TABLES where TABLE_NAME = ? and TABLE_SCHEMA = ?`
-	row := m.db.QueryRow(query, tableName, m.databaseName)
-	tableExists := 0
-	if err := row.Scan(&tableExists); err != nil {
-		return nil, errors.Wrap(err, "failed to check if table exists")
+func (m *MysqlConnection) planTableSeedDataOnly(tableName string, seedData *schemasv1alpha4.SeedData) ([]string, error) {
+	table, err := m.tableMetadata(tableName, false)
+	if err != nil {
+		return nil, err
 	}
-
-	if tableExists == 0 {
+	defer m.timings.Start("mysql.diff", 0)()
+	if table == nil {
 		return nil, errors.Errorf("table %s does not exist, cannot apply seed data without schema", tableName)
 	}
 
@@ -56,18 +55,21 @@ func PlanMysqlTable(uri string, tableName string, mysqlTableSchema *schemasv1alp
 		return nil, errors.Wrap(err, "failed to connect to mysql")
 	}
 	defer m.Close()
+	return m.planTable(tableName, mysqlTableSchema, seedData)
+}
 
-	// determine if the table exists
-	query := `select count(1) from information_schema.TABLES where TABLE_NAME = ? and TABLE_SCHEMA = ?`
-	row := m.db.QueryRow(query, tableName, m.databaseName)
-	tableExists := 0
-	if err := row.Scan(&tableExists); err != nil {
-		return nil, errors.Wrap(err, "failed to scan")
+func (m *MysqlConnection) planTable(tableName string, mysqlTableSchema *schemasv1alpha4.MysqlTableSchema, seedData *schemasv1alpha4.SeedData) ([]string, error) {
+	if mysqlTableSchema == nil {
+		return nil, errors.New("missing MySQL table schema")
 	}
-
-	if tableExists == 0 && mysqlTableSchema.IsDeleted {
+	table, err := m.tableMetadata(tableName, !mysqlTableSchema.IsDeleted)
+	if err != nil {
+		return nil, err
+	}
+	defer m.timings.Start("mysql.diff", 0)()
+	if table == nil && mysqlTableSchema.IsDeleted {
 		return []string{}, nil
-	} else if tableExists > 0 && mysqlTableSchema.IsDeleted {
+	} else if table != nil && mysqlTableSchema.IsDeleted {
 		return []string{
 			fmt.Sprintf("drop table `%s`", tableName),
 		}, nil
@@ -81,7 +83,7 @@ func PlanMysqlTable(uri string, tableName string, mysqlTableSchema *schemasv1alp
 		}
 	}
 
-	if tableExists == 0 {
+	if table == nil {
 		// shortcut to just create it
 		queries, err := CreateTableStatements(tableName, mysqlTableSchema)
 		if err != nil {
@@ -94,53 +96,43 @@ func PlanMysqlTable(uri string, tableName string, mysqlTableSchema *schemasv1alp
 	statements := []string{}
 
 	// first, if the table charset or collation changed, add
-	charsetAndCollationStatements, err := buildTableCharsetAndCollationStatements(m, tableName, mysqlTableSchema)
+	var charsets map[string]string
+	if mysqlTableSchema.Collation != "" && mysqlTableSchema.DefaultCharset == "" {
+		charsets, err = m.collationCharsets()
+		if err != nil {
+			return nil, err
+		}
+	}
+	charsetAndCollationStatements, err := buildTableCharsetAndCollationStatements(table, charsets, tableName, mysqlTableSchema)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to build table charset and collation statements")
 	}
 	statements = append(statements, charsetAndCollationStatements...)
 
 	// remove primary keys before removing columns
-	removePrimaryKeyStatements, err := buildRemovePrimaryKeyStatements(m, tableName, mysqlTableSchema)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to build remove primary key statements")
-	}
-	statements = append(statements, removePrimaryKeyStatements...)
+	removeKey, addKey := primaryKeyChanges(table.primaryKey, tableName, mysqlTableSchema)
+	statements = append(statements, removeKey...)
 
-	// indexes need to be removed before columns are removed
-	removeIndexStatements, err := buildRemoveIndexStatements(m, tableName, mysqlTableSchema)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to build remove index statements")
-	}
-	statements = append(statements, removeIndexStatements...)
+	// Drop indexes before columns and recreate them after the keys.
+	removeIndexes, addIndexes := indexChanges(table.indexes, tableName, mysqlTableSchema)
+	statements = append(statements, removeIndexes...)
 
 	// table needs to be altered?
-	columnStatements, err := buildColumnStatements(m, tableName, mysqlTableSchema)
+	columnStatements, err := buildColumnStatements(table, tableName, mysqlTableSchema)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to build column statements")
 	}
 	statements = append(statements, columnStatements...)
 
 	// primary key changes
-	addPrimaryKeyStatements, err := buildAddPrimaryKeyStatements(m, tableName, mysqlTableSchema)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to build add primary key statements")
-	}
-	statements = append(statements, addPrimaryKeyStatements...)
+	statements = append(statements, addKey...)
 
 	// foreign key changes
-	foreignKeyStatements, err := buildForeignKeyStatements(m, tableName, mysqlTableSchema)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to build foreign key statements")
-	}
+	foreignKeyStatements := buildForeignKeyStatements(table.foreignKeys, tableName, mysqlTableSchema)
 	statements = append(statements, foreignKeyStatements...)
 
 	// add indexes after columns are added
-	addIndexStatements, err := buildAddIndexStatements(m, tableName, mysqlTableSchema)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to build add index statements")
-	}
-	statements = append(statements, addIndexStatements...)
+	statements = append(statements, addIndexes...)
 
 	statements = append(statements, seedDataStatements...)
 
@@ -179,30 +171,9 @@ func executeStatements(m *MysqlConnection, statements []string) error {
 // buildTableCharsetAndCollationStatements will return the
 // statements needed to modify a TABLE's charset or collation
 // (not a column or a database, those are separate)
-func buildTableCharsetAndCollationStatements(m *MysqlConnection, tableName string, mysqlTableSchema *schemasv1alpha4.MysqlTableSchema) ([]string, error) {
-	query := `select
-t.TABLE_COLLATION,
-c.character_set_name FROM information_schema.TABLES t,
-information_schema.COLLATION_CHARACTER_SET_APPLICABILITY c
-WHERE c.collation_name = t.table_collation
-AND t.table_schema = ?
-AND t.table_name = ?;`
-	row := m.db.QueryRow(query, m.databaseName, tableName)
-
-	var existingTableCollation, existingTableCharset string
-	if err := row.Scan(&existingTableCollation, &existingTableCharset); err != nil {
-		return nil, errors.Wrap(err, "failed to read existing table charset and collate")
-	}
-
-	// get the default for the database also
-	query = `SELECT default_character_set_name, default_collation_name FROM information_schema.SCHEMATA
-WHERE schema_name = ?`
-	row = m.db.QueryRow(query, m.databaseName)
-
-	var databaseCollation, databaseCharset string
-	if err := row.Scan(&databaseCharset, &databaseCollation); err != nil {
-		return nil, errors.Wrap(err, "failed to read existing database charset and collate")
-	}
+func buildTableCharsetAndCollationStatements(table *tableMetadata, charsets map[string]string, tableName string, mysqlTableSchema *schemasv1alpha4.MysqlTableSchema) ([]string, error) {
+	existingTableCharset, existingTableCollation := table.charset, table.collation
+	databaseCharset, databaseCollation := table.databaseCharset, table.databaseCollation
 
 	if mysqlTableSchema.Collation == "" && mysqlTableSchema.DefaultCharset == "" {
 		if existingTableCollation == databaseCollation {
@@ -229,11 +200,9 @@ WHERE schema_name = ?`
 	} else if mysqlTableSchema.DefaultCharset == "" {
 		// here the collation must have been set, but not the charset
 		// get the charset associated with the collation
-		query = `select CHARACTER_SET_NAME from information_schema.collations where COLLATION_NAME = ?`
-		row = m.db.QueryRow(query, mysqlTableSchema.Collation)
-		var collationCharset string
-		if err := row.Scan(&collationCharset); err != nil {
-			return nil, errors.Wrapf(err, "failed to read charset for collation %s", mysqlTableSchema.Collation)
+		collationCharset, ok := charsets[strings.ToLower(mysqlTableSchema.Collation)]
+		if !ok {
+			return nil, errors.Errorf("unknown collation %s", mysqlTableSchema.Collation)
 		}
 		mysqlTableSchema.DefaultCharset = collationCharset
 	}
@@ -266,74 +235,11 @@ WHERE schema_name = ?`
 	}
 }
 
-// getDefaultCharsetAndCollationForTable will return the applied charset, collation for the specifed table
-func getDefaultCharsetAndCollationForTable(m *MysqlConnection, tableName string) (string, string, error) {
-	query := `SELECT default_character_set_name, default_collation_name FROM information_schema.SCHEMATA WHERE schema_name = ?`
-	row := m.db.QueryRow(query, m.databaseName)
-
-	defaultCharset := ""
-	defaultCollation := ""
-	if err := row.Scan(&defaultCharset, &defaultCollation); err != nil {
-		return "", "", errors.Wrap(err, "scan default charset and collation")
-	}
-
-	query = `select
-t.TABLE_COLLATION,
-c.character_set_name FROM information_schema.TABLES t,
-information_schema.COLLATION_CHARACTER_SET_APPLICABILITY c
-WHERE c.collation_name = t.table_collation
-AND t.table_schema = ?
-AND t.table_name = ?`
-	row = m.db.QueryRow(query, m.databaseName, tableName)
-
-	tableCharset := sql.NullString{}
-	tableCollation := sql.NullString{}
-	if err := row.Scan(&tableCollation, &tableCharset); err != nil {
-		return "", "", errors.Wrap(err, "scan table charset and collation")
-	}
-
-	mostSpecificCharset := defaultCharset
-	if tableCharset.Valid {
-		mostSpecificCharset = tableCharset.String
-	}
-
-	mostSpecificCollation := defaultCollation
-	if tableCollation.Valid {
-		mostSpecificCollation = tableCollation.String
-	}
-
-	return mostSpecificCharset, mostSpecificCollation, nil
-}
-
-func buildColumnStatements(m *MysqlConnection, tableName string, mysqlTableSchema *schemasv1alpha4.MysqlTableSchema) ([]string, error) {
-	defaultCharset, defaultCollation, err := getDefaultCharsetAndCollationForTable(m, tableName)
-	if err != nil {
-		return nil, errors.Wrap(err, "get default charset and collation")
-	}
-
-	query := `select
-COLUMN_NAME, COLUMN_DEFAULT, IS_NULLABLE, EXTRA, COLUMN_TYPE, CHARACTER_MAXIMUM_LENGTH, CHARACTER_SET_NAME, COLLATION_NAME
-FROM information_schema.COLUMNS
-WHERE TABLE_SCHEMA = ?
-AND TABLE_NAME = ?`
-	rows, err := m.db.Query(query, m.databaseName, tableName)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to query from information_schema")
-	}
-	defer rows.Close()
-
+func buildColumnStatements(table *tableMetadata, tableName string, mysqlTableSchema *schemasv1alpha4.MysqlTableSchema) ([]string, error) {
 	alterAndDropStatements := []string{}
 	foundColumnNames := []string{}
-	for rows.Next() {
-		var columnName, dataType, isNullable, extra string
-		var columnDefault sql.NullString
-		var charMaxLength sql.NullInt64
-		var columnCharset, columnCollation sql.NullString
-
-		if err := rows.Scan(&columnName, &columnDefault, &isNullable, &extra, &dataType, &charMaxLength, &columnCharset, &columnCollation); err != nil {
-			return nil, errors.Wrap(err, "failed to scan")
-		}
-
+	for _, col := range table.columns {
+		dataType := col.dataType
 		ignoreMaxLength := false
 		if dataType == "text" || dataType == "tinytext" || dataType == "mediumtext" || dataType == "longtext" ||
 			dataType == "blob" || dataType == "tinyblob" || dataType == "mediumblob" || dataType == "longblob" {
@@ -342,52 +248,43 @@ AND TABLE_NAME = ?`
 		}
 
 		if isParameterizedColumnType(dataType) {
+			var err error
 			dataType, err = maybeParseParameterizedColumnType(dataType)
 			if err != nil {
 				return nil, errors.Wrap(err, "failed to parse parameterized column type")
 			}
-		} else if charMaxLength.Valid && !ignoreMaxLength {
-			dataType = fmt.Sprintf("%s (%d)", dataType, charMaxLength.Int64)
+		} else if col.maxLength.Valid && !ignoreMaxLength {
+			dataType = fmt.Sprintf("%s (%d)", dataType, col.maxLength.Int64)
 		}
 
-		foundColumnNames = append(foundColumnNames, columnName)
-
-		charset := ""
-		if columnCharset.Valid {
-			charset = columnCharset.String
-		}
-
-		collation := ""
-		if columnCollation.Valid {
-			collation = columnCollation.String
-		}
+		foundColumnNames = append(foundColumnNames, col.name)
 
 		existingColumn := types.Column{
-			Name:        columnName,
+			Name:        col.name,
 			DataType:    dataType,
 			Constraints: &types.ColumnConstraints{},
 			Attributes:  &types.ColumnAttributes{},
-			Charset:     charset,
-			Collation:   collation,
+			Charset:     col.charset.String,
+			Collation:   col.collation.String,
 		}
 
-		if isNullable == "NO" {
+		if col.nullable == "NO" {
 			existingColumn.Constraints.NotNull = &trueValue
 		} else {
 			existingColumn.Constraints.NotNull = &falseValue
 		}
 
-		if strings.Contains(extra, "auto_increment") {
+		if strings.Contains(col.extra, "auto_increment") {
 			existingColumn.Attributes.AutoIncrement = &trueValue
 		} else {
 			existingColumn.Attributes.AutoIncrement = &falseValue
 		}
 
-		if columnDefault.Valid {
-			existingColumn.ColumnDefault = &columnDefault.String
+		if col.defaultValue.Valid {
+			existingColumn.ColumnDefault = &col.defaultValue.String
 		}
 
-		columnStatement, err := AlterColumnStatements(tableName, mysqlTableSchema.PrimaryKey, mysqlTableSchema.Columns, &existingColumn, defaultCharset, defaultCollation)
+		columnStatement, err := AlterColumnStatements(tableName, mysqlTableSchema.PrimaryKey, mysqlTableSchema.Columns, &existingColumn, table.charset, table.collation)
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to create alter column statement")
 		}
@@ -416,69 +313,25 @@ AND TABLE_NAME = ?`
 	return alterAndDropStatements, nil
 }
 
-func buildRemovePrimaryKeyStatements(m *MysqlConnection, tableName string, mysqlTableSchema *schemasv1alpha4.MysqlTableSchema) ([]string, error) {
-	currentPrimaryKey, err := m.GetTablePrimaryKey(tableName)
-	if err != nil {
-		return nil, err
+func primaryKeyChanges(current *types.KeyConstraint, tableName string, schema *schemasv1alpha4.MysqlTableSchema) (drop, add []string) {
+	var desired *types.KeyConstraint
+	if len(schema.PrimaryKey) > 0 {
+		desired = &types.KeyConstraint{IsPrimary: true, Columns: schema.PrimaryKey}
 	}
-	var mysqlTableSchemaPrimaryKey *types.KeyConstraint
-	if len(mysqlTableSchema.PrimaryKey) > 0 {
-		mysqlTableSchemaPrimaryKey = &types.KeyConstraint{
-			IsPrimary: true,
-			Columns:   mysqlTableSchema.PrimaryKey,
-		}
-	}
-
-	if mysqlTableSchemaPrimaryKey.Equals(currentPrimaryKey) {
+	if desired.Equals(current) {
 		return nil, nil
 	}
-
-	var statements []string
-	if currentPrimaryKey != nil {
-		statements = append(statements, AlterRemoveConstrantStatement{
-			TableName:  tableName,
-			Constraint: *currentPrimaryKey,
-		}.String())
+	if current != nil {
+		drop = append(drop, AlterRemoveConstrantStatement{TableName: tableName, Constraint: *current}.String())
 	}
-
-	return statements, nil
+	if desired != nil {
+		add = append(add, AlterAddConstrantStatement{TableName: tableName, Constraint: *desired}.String())
+	}
+	return drop, add
 }
 
-func buildAddPrimaryKeyStatements(m *MysqlConnection, tableName string, mysqlTableSchema *schemasv1alpha4.MysqlTableSchema) ([]string, error) {
-	currentPrimaryKey, err := m.GetTablePrimaryKey(tableName)
-	if err != nil {
-		return nil, err
-	}
-
-	var mysqlTableSchemaPrimaryKey *types.KeyConstraint
-	if len(mysqlTableSchema.PrimaryKey) > 0 {
-		mysqlTableSchemaPrimaryKey = &types.KeyConstraint{
-			IsPrimary: true,
-			Columns:   mysqlTableSchema.PrimaryKey,
-		}
-	}
-
-	if mysqlTableSchemaPrimaryKey.Equals(currentPrimaryKey) {
-		return nil, nil
-	}
-
-	var statements []string
-	if mysqlTableSchemaPrimaryKey != nil {
-		statements = append(statements, AlterAddConstrantStatement{
-			TableName:  tableName,
-			Constraint: *mysqlTableSchemaPrimaryKey,
-		}.String())
-	}
-
-	return statements, nil
-}
-
-func buildForeignKeyStatements(m *MysqlConnection, tableName string, mysqlTableSchema *schemasv1alpha4.MysqlTableSchema) ([]string, error) {
+func buildForeignKeyStatements(currentForeignKeys []*types.ForeignKey, tableName string, mysqlTableSchema *schemasv1alpha4.MysqlTableSchema) []string {
 	foreignKeyStatements := []string{}
-	currentForeignKeys, err := m.ListTableForeignKeys(m.databaseName, tableName)
-	if err != nil {
-		return nil, err
-	}
 
 	for _, foreignKey := range mysqlTableSchema.ForeignKeys {
 		var statement string
@@ -518,55 +371,30 @@ func buildForeignKeyStatements(m *MysqlConnection, tableName string, mysqlTableS
 	NextCurrentFK:
 	}
 
-	return foreignKeyStatements, nil
+	return foreignKeyStatements
 }
 
-func buildRemoveIndexStatements(m *MysqlConnection, tableName string, mysqlTableSchema *schemasv1alpha4.MysqlTableSchema) ([]string, error) {
-	indexStatements := []string{}
-	currentIndexes, err := m.ListTableIndexes(m.databaseName, tableName)
-	if err != nil {
-		return nil, err
+func indexChanges(current []*types.Index, tableName string, schema *schemasv1alpha4.MysqlTableSchema) (drop, add []string) {
+	byName := make(map[string]*types.Index, len(current))
+	for _, index := range current {
+		byName[index.Name] = index
 	}
-
-	for _, currentIndex := range currentIndexes {
-		isMatch := false
-		for _, desiredIndex := range mysqlTableSchema.Indexes {
-			// if there's no name on the desired index,
-			// generate one
-			if desiredIndex.Name == "" {
-				desiredIndex.Name = types.GenerateMysqlIndexName(tableName, desiredIndex)
-			}
-			if currentIndex.Equals(types.MysqlSchemaIndexToIndex(desiredIndex)) {
-				isMatch = true
-			}
+	for _, desired := range schema.Indexes {
+		index := types.MysqlSchemaIndexToIndex(desired)
+		if index.Name == "" {
+			index.Name = types.GenerateMysqlIndexName(tableName, desired)
 		}
-
-		if !isMatch {
-			indexStatements = append(indexStatements, RemoveIndexStatement(tableName, currentIndex))
+		if existing := byName[index.Name]; existing != nil && existing.Equals(index) {
+			delete(byName, index.Name)
+			continue
+		}
+		add = append(add, AddIndexStatement(tableName, desired))
+	}
+	// Preserve the order returned by MySQL.
+	for _, index := range current {
+		if byName[index.Name] != nil {
+			drop = append(drop, RemoveIndexStatement(tableName, index))
 		}
 	}
-	return indexStatements, nil
-}
-
-func buildAddIndexStatements(m *MysqlConnection, tableName string, mysqlTableSchema *schemasv1alpha4.MysqlTableSchema) ([]string, error) {
-	indexStatements := []string{}
-	currentIndexes, err := m.ListTableIndexes(m.databaseName, tableName)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, desiredIndex := range mysqlTableSchema.Indexes {
-		isMatch := false
-		for _, currentIndex := range currentIndexes {
-			if currentIndex.Equals(types.MysqlSchemaIndexToIndex(desiredIndex)) {
-				isMatch = true
-			}
-		}
-
-		if !isMatch {
-			indexStatements = append(indexStatements, AddIndexStatement(tableName, desiredIndex))
-		}
-	}
-
-	return indexStatements, nil
+	return drop, add
 }

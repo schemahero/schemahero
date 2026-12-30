@@ -11,22 +11,38 @@ import (
 	"github.com/schemahero/schemahero/pkg/database/plugin"
 	"github.com/schemahero/schemahero/pkg/database/types"
 	"github.com/schemahero/schemahero/pkg/files"
+	"github.com/schemahero/schemahero/pkg/plantiming"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
 
 func PlanCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:          "plan",
-		Short:        "plan a spec application against a database",
-		Long:         `...`,
+		Use:   "plan",
+		Short: "plan a spec application against a database",
+		Long: `Plan a spec application against a database.
+
+With --timings, stderr includes one "schemahero-timings" line followed by JSON.
+The report contains phase counts, total and maximum time in nanoseconds, and
+item counts for phases that process batches. Phases can include time reported
+by their children, so their durations should not be added together.
+MySQL metadata and diff timings require a plugin that supports timing reports.`,
 		SilenceUsage: true,
 		Args:         cobra.ExactArgs(0),
 		PreRun: func(cmd *cobra.Command, args []string) {
 			viper.BindPFlags(cmd.Flags())
 		},
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 			v := viper.GetViper()
+			var timings *plantiming.Recorder
+			if v.GetBool("timings") {
+				timings = plantiming.New()
+				finish := timings.Start("plan.total", 0)
+				defer func() {
+					finish()
+					timings.Write(cmd.ErrOrStderr(), runErr == nil)
+				}()
+			}
 
 			// to support automaticenv, we can't use cobra required flags
 			driver := v.GetString("driver")
@@ -81,6 +97,7 @@ func PlanCmd() *cobra.Command {
 			}
 
 			db := database.Database{
+				Timings:        timings,
 				InputDir:       v.GetString("input-dir"),
 				OutputDir:      v.GetString("output-dir"),
 				Driver:         v.GetString("driver"),
@@ -99,6 +116,7 @@ func PlanCmd() *cobra.Command {
 
 			specsFromFiles := []types.Spec{}
 			if fi.Mode().IsDir() {
+				finishRead := timings.Start("spec.read", 0)
 				err := filepath.Walk(v.GetString("spec-file"), func(path string, info os.FileInfo, err error) error {
 					isHidden, err := files.IsHidden(path)
 					if err != nil {
@@ -127,14 +145,21 @@ func PlanCmd() *cobra.Command {
 
 					return nil
 				})
+				finishRead()
 				if err != nil {
 					return errors.Wrap(err, "failed to walk directory")
 				}
 
+				finishSort := timings.Start("spec.sort", len(specsFromFiles))
 				db.SortSpecs(specsFromFiles)
+				finishSort()
+				finishSetup := timings.Start("plan.prepare", len(specsFromFiles))
+				plan, closePlan := db.NewPlan(specsFromFiles...)
+				finishSetup()
+				defer closePlan()
 
 				for _, spec := range specsFromFiles {
-					statements, err := db.PlanSync(spec.Spec, v.GetString("spec-type"))
+					statements, err := plan.PlanSync(spec.Spec, v.GetString("spec-type"))
 					if err != nil {
 						return fmt.Errorf("plan sync from file %q: %w", spec.SourceFilename, err)
 					}
@@ -190,6 +215,7 @@ func PlanCmd() *cobra.Command {
 	cmd.Flags().String("out", "", "filename to write DDL statements to, if not present output file be written to stdout")
 	cmd.Flags().Bool("overwrite", true, "when set, will overwrite the out file, if it already exists")
 
+	cmd.Flags().Bool("timings", false, "write a JSON timing report to stderr")
 	cmd.Flags().Bool("seed-data", false, "when set, will deploy seed data")
 	return cmd
 }
