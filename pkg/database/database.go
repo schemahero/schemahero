@@ -31,6 +31,39 @@ type Database struct {
 	Keyspace       string
 	DeploySeedData bool
 	pluginManager  *plugin.PluginManager
+	plan           *planSession
+}
+
+type planSession struct {
+	conn interfaces.SchemaHeroDatabaseConnection
+}
+
+// NewPlan returns a copy for sequential planning and a cleanup function.
+// MySQL opens one connection lazily and shares it across specs in this plan.
+func (d Database) NewPlan() (*Database, func()) {
+	if d.Driver == "mysql" {
+		d.plan = &planSession{}
+	}
+	return &d, func() {
+		if d.plan != nil && d.plan.conn != nil {
+			d.plan.conn.Close()
+		}
+	}
+}
+
+func (d *Database) planningConnection() (interfaces.SchemaHeroDatabaseConnection, func(), error) {
+	if d.plan != nil && d.plan.conn != nil {
+		return d.plan.conn, func() {}, nil
+	}
+	conn, err := d.GetConnection(context.Background())
+	if err != nil {
+		return nil, nil, errors.Wrap(err, "failed to get database connection")
+	}
+	if d.plan != nil {
+		d.plan.conn = conn
+		return conn, func() {}, nil
+	}
+	return conn, func() { conn.Close() }, nil
 }
 
 type specTypeFallbackError struct {
@@ -410,11 +443,11 @@ func (d *Database) PlanSyncViewSpec(spec *schemasv1alpha4.ViewSpec) ([]string, e
 
 		return conn.PlanViewSchema(spec.Name, schema)
 	} else if d.Driver == "mysql" {
-		conn, err := d.GetConnection(context.Background())
+		conn, release, err := d.planningConnection()
 		if err != nil {
-			return nil, errors.Wrap(err, "failed to get database connection")
+			return nil, err
 		}
-		defer conn.Close()
+		defer release()
 
 		if spec.Schema.Mysql == nil {
 			return []string{}, nil
@@ -443,11 +476,11 @@ func (d *Database) PlanSyncTableSpec(spec *schemasv1alpha4.TableSpec) ([]string,
 
 	// Use connection-based planning for postgres, mysql, sqlite, rqlite, timescaledb, and cassandra
 	if d.Driver == "postgres" || d.Driver == "cockroachdb" || d.Driver == "mysql" || d.Driver == "timescaledb" || d.Driver == "sqlite" || d.Driver == "sqlite3" || d.Driver == "rqlite" || d.Driver == "cassandra" {
-		conn, err := d.GetConnection(context.Background())
+		conn, release, err := d.planningConnection()
 		if err != nil {
-			return nil, errors.Wrap(err, "failed to get database connection")
+			return nil, err
 		}
-		defer conn.Close()
+		defer release()
 
 		// Get the appropriate schema based on driver
 		var schema interface{}
@@ -484,11 +517,11 @@ func (d *Database) PlanSyncSeedData(spec *schemasv1alpha4.TableSpec) ([]string, 
 	if d.Driver == "postgres" || d.Driver == "cockroachdb" || d.Driver == "mysql" || d.Driver == "timescaledb" ||
 		d.Driver == "sqlite" || d.Driver == "sqlite3" || d.Driver == "rqlite" || d.Driver == "cassandra" {
 
-		conn, err := d.GetConnection(context.Background())
+		conn, release, err := d.planningConnection()
 		if err != nil {
-			return nil, errors.Wrap(err, "failed to get database connection")
+			return nil, err
 		}
-		defer conn.Close()
+		defer release()
 
 		// When there's no schema, pass nil for the schema and let the plugin handle it
 		// The plugin should retrieve the existing schema from the database

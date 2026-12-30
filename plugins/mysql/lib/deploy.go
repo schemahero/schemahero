@@ -28,7 +28,10 @@ func PlanMysqlTableSeedDataOnly(uri string, tableName string, seedData *schemasv
 		return nil, errors.Wrap(err, "failed to connect to mysql")
 	}
 	defer m.Close()
+	return m.planTableSeedDataOnly(tableName, seedData)
+}
 
+func (m *MysqlConnection) planTableSeedDataOnly(tableName string, seedData *schemasv1alpha4.SeedData) ([]string, error) {
 	// Check if the table exists
 	query := `select count(1) from information_schema.TABLES where TABLE_NAME = ? and TABLE_SCHEMA = ?`
 	row := m.db.QueryRow(query, tableName, m.databaseName)
@@ -56,7 +59,10 @@ func PlanMysqlTable(uri string, tableName string, mysqlTableSchema *schemasv1alp
 		return nil, errors.Wrap(err, "failed to connect to mysql")
 	}
 	defer m.Close()
+	return m.planTable(tableName, mysqlTableSchema, seedData)
+}
 
+func (m *MysqlConnection) planTable(tableName string, mysqlTableSchema *schemasv1alpha4.MysqlTableSchema, seedData *schemasv1alpha4.SeedData) ([]string, error) {
 	// determine if the table exists
 	query := `select count(1) from information_schema.TABLES where TABLE_NAME = ? and TABLE_SCHEMA = ?`
 	row := m.db.QueryRow(query, tableName, m.databaseName)
@@ -75,6 +81,7 @@ func PlanMysqlTable(uri string, tableName string, mysqlTableSchema *schemasv1alp
 
 	seedDataStatements := []string{}
 	if seedData != nil {
+		var err error
 		seedDataStatements, err = SeedDataStatements(tableName, seedData)
 		if err != nil {
 			return nil, errors.Wrap(err, "create seed data statements")
