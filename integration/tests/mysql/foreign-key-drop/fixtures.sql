@@ -5,5 +5,6 @@ create table projects (
 
 create table org (
   id integer primary key not null,
-  project_id integer references projects(id)
+  project_id integer,
+  constraint old_project_fk foreign key (project_id) references projects(id)
 );
