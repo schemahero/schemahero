@@ -97,9 +97,6 @@ func PlanCmd() *cobra.Command {
 				db.SetPluginManager(pluginManager)
 			}
 
-			plan, closePlan := db.NewPlan()
-			defer closePlan()
-
 			specsFromFiles := []types.Spec{}
 			if fi.Mode().IsDir() {
 				err := filepath.Walk(v.GetString("spec-file"), func(path string, info os.FileInfo, err error) error {
@@ -135,6 +132,8 @@ func PlanCmd() *cobra.Command {
 				}
 
 				db.SortSpecs(specsFromFiles)
+				plan, closePlan := db.NewPlan(specsFromFiles...)
+				defer closePlan()
 
 				for _, spec := range specsFromFiles {
 					statements, err := plan.PlanSync(spec.Spec, v.GetString("spec-type"))
@@ -157,7 +156,7 @@ func PlanCmd() *cobra.Command {
 
 				return nil
 			} else {
-				statements, err := plan.PlanSyncFromFile(v.GetString("spec-file"), v.GetString("spec-type"))
+				statements, err := db.PlanSyncFromFile(v.GetString("spec-file"), v.GetString("spec-type"))
 				if err != nil {
 					return fmt.Errorf("plan sync from file %q: %w", v.GetString("spec-file"), err)
 				}

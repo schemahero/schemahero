@@ -35,14 +35,34 @@ type Database struct {
 }
 
 type planSession struct {
-	conn interfaces.SchemaHeroDatabaseConnection
+	tableNames []string
+	conn       interfaces.SchemaHeroDatabaseConnection
 }
 
 // NewPlan returns a copy for sequential planning and a cleanup function.
 // MySQL opens one connection lazily and shares it across specs in this plan.
-func (d Database) NewPlan() (*Database, func()) {
+func (d Database) NewPlan(specs ...types.Spec) (*Database, func()) {
 	if d.Driver == "mysql" {
 		d.plan = &planSession{}
+		// Names are prefetch hints only. PlanSync still validates each spec,
+		// and the plugin can fetch any table missed here individually.
+		for _, spec := range specs {
+			var header struct {
+				Kind string
+				Name string
+				Spec struct{ Name string }
+			}
+			if yaml.Unmarshal(spec.Spec, &header) != nil || (header.Kind != "" && header.Kind != "Table") {
+				continue
+			}
+			name := header.Spec.Name
+			if name == "" {
+				name = header.Name
+			}
+			if name != "" {
+				d.plan.tableNames = append(d.plan.tableNames, name)
+			}
+		}
 	}
 	return &d, func() {
 		if d.plan != nil && d.plan.conn != nil {
@@ -88,6 +108,9 @@ func (d *Database) GetConnection(ctx context.Context) (interfaces.SchemaHeroData
 	if d.pluginManager != nil {
 		// Prepare connection options based on driver
 		options := map[string]interface{}{}
+		if d.plan != nil && len(d.plan.tableNames) > 0 {
+			options["plan-tables"] = d.plan.tableNames
+		}
 		if d.Driver == "cassandra" {
 			// Cassandra requires special connection parameters
 			if len(d.Hosts) > 0 {

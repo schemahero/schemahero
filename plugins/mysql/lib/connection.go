@@ -12,6 +12,7 @@ import (
 
 type MysqlConnection struct {
 	db            *sql.DB
+	plan          *metadataPlan
 	databaseName  string
 	engineVersion string
 	uri           string // Store the connection URI
