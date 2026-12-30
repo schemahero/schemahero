@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -15,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"oras.land/oras-go/v2"
-	"oras.land/oras-go/v2/content/file"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/registry/remote"
 	"oras.land/oras-go/v2/registry/remote/auth"
 )
@@ -161,65 +162,21 @@ func (d *PluginDownloader) downloadPluginOnce(ctx context.Context, driver string
 	}
 	repo.Client = newPluginDownloadClient()
 
-	// Use file store with higher size limit (100MB) for plugin artifacts
-	fs, err := file.NewWithFallbackLimit(cacheDir, 100*1024*1024) // 100MB limit
+	manifestDesc, err := repo.Resolve(ctx, tag)
 	if err != nil {
-		return fmt.Errorf("failed to create file store: %w", err)
+		return fmt.Errorf("failed to resolve plugin artifact %s: %w", artifactRef, err)
 	}
-	defer fs.Close()
 
-	// Use default copy options for custom OCI artifacts
-	copyOpts := oras.CopyOptions{}
-
-	_, err = oras.Copy(ctx, repo, tag, fs, tag, copyOpts)
+	archiveName := fmt.Sprintf("schemahero-%s-%s-%s.tar.gz", driver, runtime.GOOS, runtime.GOARCH)
+	tempArchivePath, err := downloadPluginArchive(ctx, repo, manifestDesc, cacheDir, driver, runtime.GOOS, runtime.GOARCH, os.Stderr)
 	if err != nil {
-		return fmt.Errorf("failed to download plugin from %s (repo: %s, tag: %s): %w", artifactRef, repoURL, tag, err)
+		return fmt.Errorf("failed to download plugin from %s: %w", artifactRef, err)
 	}
+	defer os.Remove(tempArchivePath)
 
-	// ORAS downloads all platform artifacts, so we must check for the correct platform-specific tarball FIRST
-	// before falling back to generic paths
-	possiblePaths := []string{
-		// Look for the OS-specific tarball first (runtime.GOOS and runtime.GOARCH determine the correct platform)
-		filepath.Join(cacheDir, fmt.Sprintf("schemahero-%s-%s-%s.tar.gz", driver, runtime.GOOS, runtime.GOARCH)),
-		// Fallback paths for direct binary (no tarball)
-		filepath.Join(cacheDir, fmt.Sprintf("schemahero-%s", driver)),                   // Direct
-		filepath.Join(cacheDir, "plugins", "bin", fmt.Sprintf("schemahero-%s", driver)), // With structure
-		filepath.Join(cacheDir, "plugins", fmt.Sprintf("schemahero-%s", driver)),        // Partial structure
-	}
-
-	fmt.Fprintf(os.Stderr, "[plugin-downloader] Looking for plugin for OS=%s ARCH=%s\n", runtime.GOOS, runtime.GOARCH)
-	var foundPath string
-	var isArchive bool
-	for _, path := range possiblePaths {
-		fmt.Fprintf(os.Stderr, "[plugin-downloader] Checking path: %s\n", path)
-		if _, err := os.Stat(path); err == nil {
-			foundPath = path
-			isArchive = strings.HasSuffix(path, ".tar.gz")
-			fmt.Fprintf(os.Stderr, "[plugin-downloader] Found plugin at: %s (isArchive=%v)\n", foundPath, isArchive)
-			break
-		}
-	}
-
-	if foundPath == "" {
-		// List what files actually exist in cacheDir for debugging
-		files, _ := os.ReadDir(cacheDir)
-		fmt.Fprintf(os.Stderr, "[plugin-downloader] ERROR: Plugin not found. Files in %s:\n", cacheDir)
-		for _, f := range files {
-			fmt.Fprintf(os.Stderr, "[plugin-downloader]   - %s\n", f.Name())
-		}
-		return fmt.Errorf("plugin not found in any expected location after download")
-	}
-
-	var finalPluginPath string
-
-	if isArchive {
-		// Extract the tarball
-		finalPluginPath, err = d.extractPlugin(foundPath, cacheDir, driver)
-		if err != nil {
-			return fmt.Errorf("failed to extract plugin from %s: %w", foundPath, err)
-		}
-	} else {
-		finalPluginPath = foundPath
+	finalPluginPath, err := d.extractPlugin(tempArchivePath, cacheDir, driver)
+	if err != nil {
+		return fmt.Errorf("failed to extract plugin from %s: %w", archiveName, err)
 	}
 
 	// Move to final location if needed
@@ -235,6 +192,99 @@ func (d *PluginDownloader) downloadPluginOnce(ctx context.Context, driver string
 	}
 
 	return nil
+}
+
+func selectPluginArchive(manifest ocispec.Manifest, archiveName string) (ocispec.Descriptor, error) {
+	for _, layer := range manifest.Layers {
+		if layer.Annotations[ocispec.AnnotationTitle] == archiveName {
+			return layer, nil
+		}
+	}
+	return ocispec.Descriptor{}, fmt.Errorf("archive %q not found", archiveName)
+}
+
+func downloadPluginArchive(ctx context.Context, fetcher content.Fetcher, manifestDesc ocispec.Descriptor, cacheDir, driver, goos, goarch string, output io.Writer) (string, error) {
+	manifestReader, err := fetcher.Fetch(ctx, manifestDesc)
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch plugin artifact manifest: %w", err)
+	}
+	defer manifestReader.Close()
+
+	var manifest ocispec.Manifest
+	if err := json.NewDecoder(manifestReader).Decode(&manifest); err != nil {
+		return "", fmt.Errorf("failed to decode plugin artifact manifest: %w", err)
+	}
+
+	archiveName := fmt.Sprintf("schemahero-%s-%s-%s.tar.gz", driver, goos, goarch)
+	archiveDesc, err := selectPluginArchive(manifest, archiveName)
+	if err != nil {
+		return "", fmt.Errorf("plugin artifact does not contain the archive for %s/%s: %w", goos, goarch, err)
+	}
+
+	archiveReader, err := fetcher.Fetch(ctx, archiveDesc)
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch plugin archive %s: %w", archiveName, err)
+	}
+	defer archiveReader.Close()
+
+	tempArchive, err := os.CreateTemp(cacheDir, ".schemahero-plugin-*.tar.gz")
+	if err != nil {
+		return "", fmt.Errorf("failed to create temporary plugin archive: %w", err)
+	}
+	tempArchivePath := tempArchive.Name()
+	keepArchive := false
+	defer func() {
+		if !keepArchive {
+			os.Remove(tempArchivePath)
+		}
+	}()
+
+	fmt.Fprintf(output, "Downloading SchemaHero plugin for %s/%s (%s)\n", goos, goarch, archiveName)
+	verifier := archiveDesc.Digest.Verifier()
+	progress := &downloadProgressWriter{destination: io.MultiWriter(tempArchive, verifier), output: output, name: archiveName, total: archiveDesc.Size}
+	if _, err := io.Copy(progress, archiveReader); err != nil {
+		tempArchive.Close()
+		return "", fmt.Errorf("failed to download plugin archive %s: %w", archiveName, err)
+	}
+	if err := tempArchive.Close(); err != nil {
+		return "", fmt.Errorf("failed to close temporary plugin archive: %w", err)
+	}
+	if !verifier.Verified() {
+		return "", fmt.Errorf("downloaded plugin archive %s failed digest verification", archiveName)
+	}
+	keepArchive = true
+	return tempArchivePath, nil
+}
+
+type downloadProgressWriter struct {
+	destination io.Writer
+	output      io.Writer
+	name        string
+	total       int64
+	written     int64
+	lastReport  int64
+}
+
+func (w *downloadProgressWriter) Write(p []byte) (int, error) {
+	n, err := w.destination.Write(p)
+	w.written += int64(n)
+	if w.written == w.total || w.written-w.lastReport >= 1024*1024 {
+		if w.total > 0 {
+			fmt.Fprintf(w.output, "Downloaded %s: %d%% (%s/%s)\n", w.name, w.written*100/w.total, formatBytes(w.written), formatBytes(w.total))
+		} else {
+			fmt.Fprintf(w.output, "Downloaded %s: %s\n", w.name, formatBytes(w.written))
+		}
+		w.lastReport = w.written
+	}
+	return n, err
+}
+
+func formatBytes(size int64) string {
+	const mib = 1024 * 1024
+	if size < mib {
+		return fmt.Sprintf("%d B", size)
+	}
+	return fmt.Sprintf("%.1f MiB", float64(size)/mib)
 }
 
 func newPluginDownloadClient() *auth.Client {
