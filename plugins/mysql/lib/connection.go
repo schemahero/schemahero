@@ -35,15 +35,17 @@ func Connect(uri string) (*MysqlConnection, error) {
 		return nil, err
 	}
 
-	db.SetMaxIdleConns(0)
+	db.SetMaxIdleConns(1)
 	db.SetMaxOpenConns(1)
 
 	if err := db.Ping(); err != nil {
+		db.Close()
 		return nil, err
 	}
 
 	databaseName, err := DatabaseNameFromURI(uri)
 	if err != nil {
+		db.Close()
 		return nil, err
 	}
 
@@ -70,11 +72,11 @@ func (m *MysqlConnection) PlanTypeSchema(typeName string, typeSchema interface{}
 
 // PlanTableSchema generates SQL statements to migrate a table to the desired schema
 func (m *MysqlConnection) PlanTableSchema(tableName string, tableSchema interface{}, seedData *schemasv1alpha4.SeedData) ([]string, error) {
-	// Handle seed data without schema case
+	if m.db == nil {
+		return nil, errors.New("table planning requires a MySQL connection")
+	}
 	if tableSchema == nil && seedData != nil {
-		// Need to retrieve the existing table schema from the database
-		// and generate seed data statements based on that
-		return PlanMysqlTableSeedDataOnly(m.uri, tableName, seedData)
+		return m.planTableSeedDataOnly(tableName, seedData)
 	}
 
 	mysqlSchema, ok := tableSchema.(*schemasv1alpha4.MysqlTableSchema)
@@ -82,7 +84,7 @@ func (m *MysqlConnection) PlanTableSchema(tableName string, tableSchema interfac
 		return nil, errors.New("tableSchema must be *MysqlTableSchema")
 	}
 
-	return PlanMysqlTable(m.uri, tableName, mysqlSchema, seedData)
+	return m.planTable(tableName, mysqlSchema, seedData)
 }
 
 // PlanViewSchema generates SQL statements to create or update a view
