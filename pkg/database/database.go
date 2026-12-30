@@ -16,6 +16,7 @@ import (
 	"github.com/schemahero/schemahero/pkg/database/plugin"
 	"github.com/schemahero/schemahero/pkg/database/types"
 	"github.com/schemahero/schemahero/pkg/logger"
+	"github.com/schemahero/schemahero/pkg/plantiming"
 	"go.uber.org/zap"
 	"gopkg.in/yaml.v2"
 )
@@ -32,17 +33,38 @@ type Database struct {
 	DeploySeedData bool
 	pluginManager  *plugin.PluginManager
 	plan           *planSession
+	Timings        *plantiming.Recorder
 }
 
 type planSession struct {
-	conn interfaces.SchemaHeroDatabaseConnection
+	tableNames []string
+	conn       interfaces.SchemaHeroDatabaseConnection
 }
 
 // NewPlan returns a copy for sequential planning and a cleanup function.
 // MySQL opens one connection lazily and shares it across specs in this plan.
-func (d Database) NewPlan() (*Database, func()) {
+func (d Database) NewPlan(specs ...types.Spec) (*Database, func()) {
 	if d.Driver == "mysql" {
 		d.plan = &planSession{}
+		// Names are prefetch hints only. PlanSync still validates each spec,
+		// and the plugin can fetch any table missed here individually.
+		for _, spec := range specs {
+			var header struct {
+				Kind string
+				Name string
+				Spec struct{ Name string }
+			}
+			if yaml.Unmarshal(spec.Spec, &header) != nil || (header.Kind != "" && header.Kind != "Table") {
+				continue
+			}
+			name := header.Spec.Name
+			if name == "" {
+				name = header.Name
+			}
+			if name != "" {
+				d.plan.tableNames = append(d.plan.tableNames, name)
+			}
+		}
 	}
 	return &d, func() {
 		if d.plan != nil && d.plan.conn != nil {
@@ -88,6 +110,12 @@ func (d *Database) GetConnection(ctx context.Context) (interfaces.SchemaHeroData
 	if d.pluginManager != nil {
 		// Prepare connection options based on driver
 		options := map[string]interface{}{}
+		if d.Timings != nil && (d.Driver == "mysql" || d.Driver == "mariadb") {
+			options["plan-timings"] = true
+		}
+		if d.plan != nil && len(d.plan.tableNames) > 0 {
+			options["plan-tables"] = d.plan.tableNames
+		}
 		if d.Driver == "cassandra" {
 			// Cassandra requires special connection parameters
 			if len(d.Hosts) > 0 {
@@ -104,7 +132,7 @@ func (d *Database) GetConnection(ctx context.Context) (interfaces.SchemaHeroData
 			}
 		}
 
-		conn, err := d.pluginManager.GetConnection(ctx, d.Driver, d.URI, options)
+		conn, err := d.pluginManager.GetConnection(plantiming.WithRecorder(ctx, d.Timings), d.Driver, d.URI, options)
 		if err == nil {
 			return conn, nil
 		}
@@ -264,7 +292,9 @@ func (d *Database) CreateFixturesSync() error {
 }
 
 func (d *Database) PlanSyncFromFile(filename string, specType string) ([]string, error) {
+	finishRead := d.Timings.Start("spec.read", 0)
 	specContents, err := ioutil.ReadFile(filepath.Clean(filename))
+	finishRead()
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to read file")
 	}
@@ -278,6 +308,7 @@ func (d *Database) PlanSyncFromFile(filename string, specType string) ([]string,
 }
 
 func (d *Database) PlanSync(specContents []byte, specType string) ([]string, error) {
+	defer d.Timings.Start("spec.plan", 0)()
 	// Try GVK first and fall back to plain spec for backwards compatibility
 	plan, err := d.planGVKSync(specContents)
 	if err == nil {

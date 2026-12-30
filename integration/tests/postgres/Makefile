@@ -18,6 +18,7 @@ build-postgres-plugin:
 	make -C column-set-default run
 	make -C column-unset-default run
 	make -C create-table run
+	make -C array-idempotent run
 	make -C create-table-with-index run
 	make -C schema-qualified-tables run
 	make -C drop-table run
@@ -26,6 +27,8 @@ build-postgres-plugin:
 	make -C foreign-key-drop run
 	make -C foreign-key-alter run
 	make -C foreign-key-idempotent run
+	make -C foreign-key-idempotent-composite run
+	make -C foreign-key-idempotent-duplicate-name run
 	make -C not-null run
 	make -C not-null-with-default run
 	make -C index-create run
@@ -50,6 +53,7 @@ build-postgres-plugin:
 	make -C column-unset-default run
 	make -C create-function run
 	make -C create-table run
+	make -C array-idempotent run
 	make -C create-table-with-index run
 	make -C schema-qualified-tables run
 	make -C drop-table run
@@ -58,6 +62,8 @@ build-postgres-plugin:
 	make -C foreign-key-drop run
 	make -C foreign-key-alter run
 	make -C foreign-key-idempotent run
+	make -C foreign-key-idempotent-composite run
+	make -C foreign-key-idempotent-duplicate-name run
 	make -C not-null run
 	make -C not-null-with-default run
 	make -C index-create run
@@ -82,6 +88,7 @@ build-postgres-plugin:
 	make -C column-unset-default run
 	make -C create-function run
 	make -C create-table run
+	make -C array-idempotent run
 	make -C create-table-with-index run
 	make -C schema-qualified-tables run
 	make -C drop-table run
@@ -90,6 +97,8 @@ build-postgres-plugin:
 	make -C foreign-key-drop run
 	make -C foreign-key-alter run
 	make -C foreign-key-idempotent run
+	make -C foreign-key-idempotent-composite run
+	make -C foreign-key-idempotent-duplicate-name run
 	make -C not-null run
 	make -C not-null-with-default run
 	make -C index-create run
@@ -114,6 +123,7 @@ build-postgres-plugin:
 	make -C column-unset-default run
 	make -C create-function run
 	make -C create-table run
+	make -C array-idempotent run
 	make -C create-table-with-index run
 	make -C schema-qualified-tables run
 	make -C drop-table run
@@ -122,6 +132,8 @@ build-postgres-plugin:
 	make -C foreign-key-drop run
 	make -C foreign-key-alter run
 	make -C foreign-key-idempotent run
+	make -C foreign-key-idempotent-composite run
+	make -C foreign-key-idempotent-duplicate-name run
 	make -C not-null run
 	make -C not-null-with-default run
 	make -C index-create run
@@ -146,6 +158,7 @@ build-postgres-plugin:
 	make -C column-unset-default run
 	make -C create-function run
 	make -C create-table run
+	make -C array-idempotent run
 	make -C create-table-with-index run
 	make -C schema-qualified-tables run
 	make -C drop-table run
@@ -154,6 +167,8 @@ build-postgres-plugin:
 	make -C foreign-key-drop run
 	make -C foreign-key-alter run
 	make -C foreign-key-idempotent run
+	make -C foreign-key-idempotent-composite run
+	make -C foreign-key-idempotent-duplicate-name run
 	make -C not-null run
 	make -C not-null-with-default run
 	make -C index-create run

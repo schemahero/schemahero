@@ -8,13 +8,24 @@ import (
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/pkg/errors"
 	schemasv1alpha4 "github.com/schemahero/schemahero/pkg/apis/schemas/v1alpha4"
+	"github.com/schemahero/schemahero/pkg/plantiming"
 )
 
 type MysqlConnection struct {
 	db            *sql.DB
+	plan          *metadataPlan
+	timings       *plantiming.Recorder
 	databaseName  string
 	engineVersion string
 	uri           string // Store the connection URI
+}
+
+func (m *MysqlConnection) EnablePlanTimings() {
+	m.timings = plantiming.New()
+}
+
+func (m *MysqlConnection) PlanTimings() map[string]plantiming.Metric {
+	return m.timings.Snapshot()
 }
 
 func (m *MysqlConnection) GetDB() *sql.DB {
@@ -93,7 +104,7 @@ func (m *MysqlConnection) PlanViewSchema(viewName string, viewSchema interface{}
 	if !ok {
 		return nil, errors.New("viewSchema must be *NotImplementedViewSchema")
 	}
-	
+
 	return PlanMysqlView(m.uri, viewName, mysqlView)
 }
 
@@ -146,7 +157,7 @@ func (m *MysqlConnection) GenerateFixtures(spec *schemasv1alpha4.TableSpec) ([]s
 // without actually connecting to a database. This is used for fixture DDL generation.
 func NewFixtureOnlyConnection() *MysqlConnection {
 	return &MysqlConnection{
-		db:            nil,  // No actual database connection
+		db:            nil, // No actual database connection
 		databaseName:  "schemahero",
 		engineVersion: "fixture-only",
 		uri:           "",

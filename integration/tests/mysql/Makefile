@@ -3,8 +3,10 @@ SHELL := /bin/bash
 export IMAGE
 export GO111MODULE=on
 
+MYSQL_VERSIONS := 8.0.45 8.4.8 9.5.0
+
 .PHONY: run
-run: build-mysql-plugin 8.0.45 8.4.8 9.5.2
+run: $(MYSQL_VERSIONS)
 
 .PHONY: build-mysql-plugin
 build-mysql-plugin:
@@ -12,122 +14,44 @@ build-mysql-plugin:
 	@mkdir -p $(HOME)/.schemahero/plugins
 	@cd ../../../plugins/mysql && go build -o $(HOME)/.schemahero/plugins/schemahero-mysql .
 
-.PHONY: 8.0.45
-8.0.45: export MYSQL_VERSION = 8.0.45
-8.0.45: build-mysql-plugin
-	make -C json run
-	make -C not-null-with-default run
-	make -C seed-nullable-text run
-	make -C seed-data-without-schema run
-	make -C medium-blob run
-	make -C decimal run
-	make -C medium-text run
-	make -C column-set-default run
-	make -C column-unset-default run
-	make -C create-table run
-	make -C foreign-key-create run
-	make -C foreign-key-action run
-	make -C foreign-key-drop run
-	make -C foreign-key-alter run
-	make -C not-null run
-	make -C index-create run
-	make -C index-add run
-	make -C index-drop-add run
-	make -C primary-key-add run
-	make -C primary-key-drop run
-	make -C primary-key-change run
-	make -C auto-increment-create run
-	make -C auto-increment-add run
-	make -C auto-increment-drop run
-	make -C add-collation run
-	make -C remove-charset run
-	make -C add-charset run
-	make -C create-with-charset run
-	make -C no-modify-charset run
-	make -C basic-seed run
-	make -C seed-with-many-rows run
-	make -C multiline-seed run
-	make -C multi-column-index run
-	make -C primary-key-keep run
-	make -C unchanged-charset run
-
-.PHONY: 8.4.8
-8.4.8: export MYSQL_VERSION = 8.4.8
-8.4.8: build-mysql-plugin
-	make -C json run
-	make -C not-null-with-default run
-	make -C seed-nullable-text run
-	make -C seed-data-without-schema run
-	make -C medium-blob run
-	make -C decimal run
-	make -C medium-text run
-	make -C column-set-default run
-	make -C column-unset-default run
-	make -C create-table run
-	make -C foreign-key-create run
-	make -C foreign-key-action run
-	make -C foreign-key-drop run
-	make -C foreign-key-alter run
-	make -C not-null run
-	make -C index-create run
-	make -C index-add run
-	make -C index-drop-add run
-	make -C primary-key-add run
-	make -C primary-key-drop run
-	make -C primary-key-change run
-	make -C auto-increment-create run
-	make -C auto-increment-add run
-	make -C auto-increment-drop run
-	make -C add-collation run
-	make -C remove-charset run
-	make -C add-charset run
-	make -C create-with-charset run
-	make -C no-modify-charset run
-	make -C basic-seed run
-	make -C seed-with-many-rows run
-	make -C multiline-seed run
-	make -C multi-column-index run
-	make -C primary-key-keep run
-	make -C unchanged-charset run
-
-.PHONY: 9.5.2
-9.5.2: export MYSQL_VERSION = 9.5.2
-9.5.2: build-mysql-plugin
-	make -C json run
-	make -C not-null-with-default run
-	make -C seed-nullable-text run
-	make -C seed-data-without-schema run
-	make -C medium-blob run
-	make -C decimal run
-	make -C medium-text run
-	make -C column-set-default run
-	make -C column-unset-default run
-	make -C create-table run
-	make -C foreign-key-create run
-	make -C foreign-key-action run
-	make -C foreign-key-drop run
-	make -C foreign-key-alter run
-	make -C not-null run
-	make -C index-create run
-	make -C index-add run
-	make -C index-drop-add run
-	make -C primary-key-add run
-	make -C primary-key-drop run
-	make -C primary-key-change run
-	make -C auto-increment-create run
-	make -C auto-increment-add run
-	make -C auto-increment-drop run
-	make -C add-collation run
-	make -C remove-charset run
-	make -C add-charset run
-	make -C create-with-charset run
-	make -C no-modify-charset run
-	make -C basic-seed run
-	make -C seed-with-many-rows run
-	make -C multiline-seed run
-	make -C multi-column-index run
-	make -C primary-key-keep run
-	make -C unchanged-charset run
+.PHONY: $(MYSQL_VERSIONS)
+$(MYSQL_VERSIONS): export MYSQL_VERSION = $@
+$(MYSQL_VERSIONS): build-mysql-plugin
+	$(MAKE) -C json run
+	$(MAKE) -C not-null-with-default run
+	$(MAKE) -C seed-nullable-text run
+	$(MAKE) -C seed-data-without-schema run
+	$(MAKE) -C medium-blob run
+	$(MAKE) -C decimal run
+	$(MAKE) -C medium-text run
+	$(MAKE) -C column-set-default run
+	$(MAKE) -C column-unset-default run
+	$(MAKE) -C create-table run
+	$(MAKE) -C foreign-key-create run
+	$(MAKE) -C foreign-key-action run
+	$(MAKE) -C foreign-key-drop run
+	$(MAKE) -C foreign-key-alter run
+	$(MAKE) -C not-null run
+	$(MAKE) -C index-create run
+	$(MAKE) -C index-add run
+	$(MAKE) -C index-drop-add run
+	$(MAKE) -C primary-key-add run
+	$(MAKE) -C primary-key-drop run
+	$(MAKE) -C primary-key-change run
+	$(MAKE) -C auto-increment-create run
+	$(MAKE) -C auto-increment-add run
+	$(MAKE) -C auto-increment-drop run
+	$(MAKE) -C add-collation run
+	$(MAKE) -C remove-charset run
+	$(MAKE) -C add-charset run
+	$(MAKE) -C create-with-charset run
+	$(MAKE) -C no-modify-charset run
+	$(MAKE) -C basic-seed run
+	$(MAKE) -C seed-with-many-rows run
+	$(MAKE) -C multiline-seed run
+	$(MAKE) -C multi-column-index run
+	$(MAKE) -C primary-key-keep run
+	$(MAKE) -C unchanged-charset run
 
 .PHONY: build
 build: docker-build
