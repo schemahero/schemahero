@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/schemahero/schemahero/pkg/database/interfaces"
+	"github.com/schemahero/schemahero/pkg/plantiming"
 )
 
 // PluginManager coordinates between the plugin registry and loader, providing
@@ -84,7 +85,10 @@ func (m *PluginManager) GetConnection(ctx context.Context, engine string, uri st
 	}
 
 	// Find a plugin that supports this engine
+	timings := plantiming.FromContext(ctx)
+	finishLoad := timings.Start("plugin.resolve", 0)
 	plugin, err := m.GetDefaultPlugin(ctx, engine)
+	finishLoad()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get plugin for engine '%s': %w", engine, err)
 	}
@@ -97,11 +101,16 @@ func (m *PluginManager) GetConnection(ctx context.Context, engine string, uri st
 	}
 
 	// Establish connection using the plugin
+	finishConnect := timings.Start("plugin.connect", 0)
 	conn, err := plugin.Connect(uri, options)
+	finishConnect()
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database via plugin '%s': %w", plugin.Name(), err)
 	}
 
+	if proxy, ok := conn.(*ConnectionProxy); ok {
+		proxy.timings = timings
+	}
 	return conn, nil
 }
 
