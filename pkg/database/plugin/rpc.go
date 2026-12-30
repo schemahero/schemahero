@@ -11,6 +11,7 @@ import (
 	schemasv1alpha4 "github.com/schemahero/schemahero/pkg/apis/schemas/v1alpha4"
 	"github.com/schemahero/schemahero/pkg/database/interfaces"
 	"github.com/schemahero/schemahero/pkg/database/plugin/shared"
+	"github.com/schemahero/schemahero/pkg/plantiming"
 )
 
 func init() {
@@ -226,6 +227,11 @@ func (s *RPCServer) ConnectionClose(args *ConnectionCloseArgs, reply *Connection
 		reply.Error = err.Error()
 	}
 
+	if timed, ok := conn.(interface {
+		PlanTimings() map[string]plantiming.Metric
+	}); ok {
+		reply.Timings = timed.PlanTimings()
+	}
 	return nil
 }
 

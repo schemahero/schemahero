@@ -35,6 +35,7 @@ func (m *MysqlConnection) planTableSeedDataOnly(tableName string, seedData *sche
 	if err != nil {
 		return nil, err
 	}
+	defer m.timings.Start("mysql.diff", 0)()
 	if table == nil {
 		return nil, errors.Errorf("table %s does not exist, cannot apply seed data without schema", tableName)
 	}
@@ -65,6 +66,7 @@ func (m *MysqlConnection) planTable(tableName string, mysqlTableSchema *schemasv
 	if err != nil {
 		return nil, err
 	}
+	defer m.timings.Start("mysql.diff", 0)()
 	if table == nil && mysqlTableSchema.IsDeleted {
 		return []string{}, nil
 	} else if table != nil && mysqlTableSchema.IsDeleted {

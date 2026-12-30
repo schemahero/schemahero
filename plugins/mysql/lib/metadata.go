@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/schemahero/schemahero/pkg/database/types"
+	"github.com/schemahero/schemahero/pkg/plantiming"
 )
 
 type metadataPlan struct {
@@ -16,11 +17,13 @@ type metadataPlan struct {
 }
 
 type metadataBatch struct {
-	db       *sql.DB
-	args     []any
-	filter   string
-	tables   map[string]*tableMetadata
-	detailed bool
+	timings    *plantiming.Recorder
+	tableCount int
+	db         *sql.DB
+	args       []any
+	filter     string
+	tables     map[string]*tableMetadata
+	detailed   bool
 }
 
 type tableMetadata struct {
@@ -95,7 +98,8 @@ func (m *MysqlConnection) tableMetadata(name string, details bool) (*tableMetada
 }
 
 // Each result set must close before the next query on the single connection.
-func (b *metadataBatch) read(query string, scan func(*sql.Rows) error) error {
+func (b *metadataBatch) read(category, query string, scan func(*sql.Rows) error) error {
+	defer b.timings.Start("mysql.metadata."+category, b.tableCount)()
 	rows, err := b.db.Query(query, b.args...)
 	if err != nil {
 		return err
@@ -111,10 +115,12 @@ func (b *metadataBatch) read(query string, scan func(*sql.Rows) error) error {
 
 func (m *MysqlConnection) readTables(names []string) (*metadataBatch, error) {
 	b := &metadataBatch{
-		db:     m.db,
-		args:   []any{m.databaseName},
-		filter: " WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME IN (" + strings.Repeat("?,", len(names)-1) + "?)",
-		tables: make(map[string]*tableMetadata, len(names)),
+		db:         m.db,
+		timings:    m.timings,
+		tableCount: len(names),
+		args:       []any{m.databaseName},
+		filter:     " WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME IN (" + strings.Repeat("?,", len(names)-1) + "?)",
+		tables:     make(map[string]*tableMetadata, len(names)),
 	}
 	for _, name := range names {
 		b.args = append(b.args, name)
@@ -122,7 +128,7 @@ func (m *MysqlConnection) readTables(names []string) (*metadataBatch, error) {
 	}
 
 	var lowerCase int
-	err := b.read(`SELECT t.TABLE_NAME, t.TABLE_COLLATION, c.CHARACTER_SET_NAME,
+	err := b.read("tables", `SELECT t.TABLE_NAME, t.TABLE_COLLATION, c.CHARACTER_SET_NAME,
 		s.DEFAULT_CHARACTER_SET_NAME, s.DEFAULT_COLLATION_NAME, @@lower_case_table_names
 		FROM information_schema.TABLES t
 		JOIN information_schema.SCHEMATA s ON s.SCHEMA_NAME = t.TABLE_SCHEMA
@@ -156,7 +162,7 @@ func (m *MysqlConnection) readTables(names []string) (*metadataBatch, error) {
 }
 
 func (b *metadataBatch) readDetails() error {
-	err := b.read(`SELECT t.TABLE_NAME, t.COLUMN_NAME, t.COLUMN_DEFAULT, t.IS_NULLABLE,
+	err := b.read("columns", `SELECT t.TABLE_NAME, t.COLUMN_NAME, t.COLUMN_DEFAULT, t.IS_NULLABLE,
 		t.EXTRA, t.COLUMN_TYPE, t.CHARACTER_MAXIMUM_LENGTH, t.CHARACTER_SET_NAME, t.COLLATION_NAME
 		FROM information_schema.COLUMNS t`+b.filter+`
 		ORDER BY t.TABLE_NAME, t.ORDINAL_POSITION`, func(rows *sql.Rows) error {
@@ -174,7 +180,7 @@ func (b *metadataBatch) readDetails() error {
 		return fmt.Errorf("read columns: %w", err)
 	}
 
-	err = b.read(`SELECT t.TABLE_NAME, t.CONSTRAINT_NAME, t.COLUMN_NAME,
+	err = b.read("foreign_keys", `SELECT t.TABLE_NAME, t.CONSTRAINT_NAME, t.COLUMN_NAME,
 		t.REFERENCED_TABLE_NAME, t.REFERENCED_COLUMN_NAME, rc.DELETE_RULE
 		FROM information_schema.KEY_COLUMN_USAGE t
 		JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
@@ -203,7 +209,7 @@ func (b *metadataBatch) readDetails() error {
 		return fmt.Errorf("read foreign keys: %w", err)
 	}
 
-	err = b.read(`SELECT t.TABLE_NAME, t.INDEX_NAME, t.NON_UNIQUE, t.COLUMN_NAME
+	err = b.read("indexes", `SELECT t.TABLE_NAME, t.INDEX_NAME, t.NON_UNIQUE, t.COLUMN_NAME
 		FROM information_schema.STATISTICS t`+b.filter+`
 		ORDER BY t.TABLE_NAME, t.INDEX_NAME, t.SEQ_IN_INDEX`, func(rows *sql.Rows) error {
 		var name, indexName, column string
@@ -248,6 +254,7 @@ func (m *MysqlConnection) collationCharsets() (map[string]string, error) {
 	if m.plan != nil && m.plan.charsets != nil {
 		return m.plan.charsets, nil
 	}
+	defer m.timings.Start("mysql.metadata.collations", 0)()
 	rows, err := m.db.Query("SELECT COLLATION_NAME, CHARACTER_SET_NAME FROM information_schema.COLLATIONS WHERE CHARACTER_SET_NAME IS NOT NULL")
 	if err != nil {
 		return nil, err

@@ -45,6 +45,9 @@ func (p *MySQLPlugin) Connect(uri string, options map[string]interface{}) (inter
 		return nil, fmt.Errorf("failed to connect to mysql: %w", err)
 	}
 
+	if enabled, _ := options["plan-timings"].(bool); enabled {
+		conn.EnablePlanTimings()
+	}
 	if names, ok := options["plan-tables"].([]string); ok {
 		conn.SetPlanTables(names)
 	}

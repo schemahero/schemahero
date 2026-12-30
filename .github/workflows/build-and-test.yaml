@@ -208,7 +208,23 @@ jobs:
           name: kubectl-schemahero
           path: bin/
       - run: chmod +x bin/kubectl-schemahero
-      - run: make -C integration/tests/mysql ${{matrix.mysql_version}}
+      - name: Run MySQL integration tests
+        env:
+          SCHEMAHERO_CI_TIMINGS_DIR: ${{ runner.temp }}/mysql-timings
+        run: make -C integration/tests/mysql ${{ matrix.mysql_version }}
+      - name: Summarize MySQL timings
+        if: always()
+        run: |
+          python3 integration/tests/mysql/summarize_timings.py "$RUNNER_TEMP/mysql-timings" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload MySQL timings
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: mysql-timings-${{ matrix.mysql_version }}
+          path: |
+            ${{ runner.temp }}/mysql-timings/phases.tsv
+            ${{ runner.temp }}/mysql-timings/*.json
+          if-no-files-found: ignore
 
   # ── CockroachDB ─────────────────────────────────────────────
   test-cockroach:
