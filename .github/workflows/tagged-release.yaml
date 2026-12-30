@@ -225,7 +225,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     needs: [build-postgres, build-mysql, build-timescaledb, build-sqlite, build-rqlite, build-cassandra]
-    if: always() && !cancelled()
     steps:
       - uses: actions/checkout@v6
 
@@ -251,7 +250,6 @@ jobs:
   test-postgres:
     runs-on: ubuntu-latest
     needs: build
-    if: always() && !cancelled()
     strategy:
       matrix:
         postgres_version: ["14.20", "15.15", "16.11", "17.7", "18.1"]
@@ -277,10 +275,10 @@ jobs:
   test-mysql:
     runs-on: ubuntu-latest
     needs: build
-    if: always() && !cancelled()
     strategy:
+      fail-fast: false
       matrix:
-        mysql_version: ["8.0.45", "8.4.8", "9.5.2"]
+        mysql_version: ["8.0.45", "8.4.8", "9.5.0"]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -292,18 +290,27 @@ jobs:
           name: kubectl-schemahero
           path: bin/
       - run: chmod +x bin/kubectl-schemahero
-      - name: Build mysql plugin
+      - name: Run MySQL integration tests
+        env:
+          SCHEMAHERO_CI_TIMINGS_DIR: ${{ runner.temp }}/mysql-timings
+        run: make -C integration/tests/mysql ${{ matrix.mysql_version }}
+      - name: Summarize MySQL timings
+        if: always()
         run: |
-          mkdir -p $HOME/.schemahero/plugins
-          cd plugins/mysql
-          go build -o $HOME/.schemahero/plugins/schemahero-mysql .
-          chmod +x $HOME/.schemahero/plugins/schemahero-mysql
-      - run: make -C integration/tests/mysql ${{matrix.mysql_version}}
+          python3 integration/tests/mysql/summarize_timings.py "$RUNNER_TEMP/mysql-timings" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload MySQL timings
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: mysql-timings-${{ matrix.mysql_version }}
+          path: |
+            ${{ runner.temp }}/mysql-timings/phases.tsv
+            ${{ runner.temp }}/mysql-timings/*.json
+          if-no-files-found: ignore
 
   test-cockroach:
     runs-on: ubuntu-latest
     needs: build
-    if: always() && !cancelled()
     strategy:
       matrix:
         cockroachdb_version: ["v24.3.25", "v25.2.11", "v25.4.3"]
@@ -329,7 +336,6 @@ jobs:
   test-cassandra:
     runs-on: ubuntu-latest
     needs: build
-    if: always() && !cancelled()
     strategy:
       matrix:
         cassandra_version: ["4.0.19", "4.1.10", "5.0.6"]
@@ -355,7 +361,6 @@ jobs:
   test-sqlite:
     runs-on: ubuntu-latest
     needs: build
-    if: always() && !cancelled()
     strategy:
       matrix:
         sqlite_version: ["3.51.2"]
@@ -381,7 +386,6 @@ jobs:
   test-rqlite:
     runs-on: ubuntu-latest
     needs: build
-    if: always() && !cancelled()
     strategy:
       matrix:
         rqlite_version: ["8.36.8", "9.3.18"]
@@ -407,7 +411,6 @@ jobs:
   test-timescaledb:
     runs-on: ubuntu-latest
     needs: build
-    if: always() && !cancelled()
     strategy:
       matrix:
         timescaledb_version: ["2.25.0-pg17"]
@@ -440,7 +443,6 @@ jobs:
       - test-sqlite
       - test-rqlite
       - test-timescaledb
-    if: always() && !cancelled()
     outputs:
       digest: ${{ steps.release-manager.outputs.digest }}
     steps:
@@ -489,7 +491,6 @@ jobs:
       - test-sqlite
       - test-rqlite
       - test-timescaledb
-    if: always() && !cancelled()
     outputs:
       digest: ${{ steps.release-schemahero.outputs.digest }}
     steps:
@@ -533,6 +534,8 @@ jobs:
 
   github-release-tarballs:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     needs:
       - test-postgres
       - test-mysql
@@ -541,7 +544,6 @@ jobs:
       - test-sqlite
       - test-rqlite
       - test-timescaledb
-    if: always() && !cancelled()
     steps:
       - uses: actions/checkout@v6
 
@@ -551,37 +553,27 @@ jobs:
           cache: true
           cache-dependency-path: ./go.sum
 
-      - id: get_version
-        uses: battila7/get-version-action@v2
+      - name: make release-tarballs
+        run: make release-tarballs VERSION="${GITHUB_REF_NAME#v}"
 
-      - id: get_prerelease_flag
+      - name: Create or update GitHub release
         env:
-          PRERELEASE: ${{ steps.get_version.outputs.prerelease }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -z $PRERELEASE ]; then
-            echo "::set-output name=prerelease::false"
+          tag="$GITHUB_REF_NAME"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" ./release/* --clobber
           else
-            echo "::set-output name=prerelease::true"
+            args=(--title "$tag")
+            if [[ "$tag" == *-* ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "$tag" ./release/* "${args[@]}"
           fi
 
-      - name: make release-tarballs
-        run: make release-tarballs VERSION=${{ steps.get_version.outputs.version-without-v }}
-        env:
-          GIT_TAG: ${{ steps.get_version.outputs.version-without-v }}
-
-      - name: create github release
-        id: create-github-release
-        uses: Hs1r1us/Release-AIO@v1.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          release_name: ${{ steps.get_version.outputs.version }}
-          tag_name: ${{ github.ref }}
-          asset_files: './release'
-          prerelease: ${{ steps.get_prerelease_flag.outputs.prerelease }}
-
   krew:
-    if: always() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, 'alpha') && !contains(github.ref, 'beta')
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, 'alpha') && !contains(github.ref, 'beta')
     runs-on: ubuntu-latest
     needs:
       - github-release-tarballs
@@ -596,7 +588,7 @@ jobs:
           krew_template_file: deploy/krew.yaml
 
   homebrew:
-    if: always() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, 'alpha') && !contains(github.ref, 'beta')
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, 'alpha') && !contains(github.ref, 'beta')
     runs-on: ubuntu-latest
     needs:
       - github-release-tarballs

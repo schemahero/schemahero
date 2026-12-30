@@ -194,7 +194,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mysql_version: ${{ github.ref == 'refs/heads/main' && fromJson('["8.0.45","8.4.8","9.5.2"]') || fromJson('["9.5.2"]') }}
+        mysql_version: ${{ github.ref == 'refs/heads/main' && fromJson('["8.0.45","8.4.8","9.5.0"]') || fromJson('["9.5.0"]') }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -208,13 +208,23 @@ jobs:
           name: kubectl-schemahero
           path: bin/
       - run: chmod +x bin/kubectl-schemahero
-      - name: Build mysql plugin
+      - name: Run MySQL integration tests
+        env:
+          SCHEMAHERO_CI_TIMINGS_DIR: ${{ runner.temp }}/mysql-timings
+        run: make -C integration/tests/mysql ${{ matrix.mysql_version }}
+      - name: Summarize MySQL timings
+        if: always()
         run: |
-          mkdir -p $HOME/.schemahero/plugins
-          cd plugins/mysql
-          go build -o $HOME/.schemahero/plugins/schemahero-mysql .
-          chmod +x $HOME/.schemahero/plugins/schemahero-mysql
-      - run: make -C integration/tests/mysql ${{matrix.mysql_version}}
+          python3 integration/tests/mysql/summarize_timings.py "$RUNNER_TEMP/mysql-timings" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload MySQL timings
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: mysql-timings-${{ matrix.mysql_version }}
+          path: |
+            ${{ runner.temp }}/mysql-timings/phases.tsv
+            ${{ runner.temp }}/mysql-timings/*.json
+          if-no-files-found: ignore
 
   # ── CockroachDB ─────────────────────────────────────────────
   test-cockroach:
